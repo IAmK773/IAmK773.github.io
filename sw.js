@@ -3,7 +3,7 @@
 // • index.html (и навигация): сеть в приоритете (при запуске/разворачивании всегда качается свежий), без сети — из кэша.
 // • Остальные файлы сайта: из кэша сразу, при наличии сети в фоне обновляются (имена файлов не перечисляются).
 // • Сторонние библиотеки (CDN): лениво, по первому использованию; дальше из кэша.
-const VER = 'rh-v1', SHELL = VER + '-shell', LIBS = VER + '-libs';
+const VER = 'rh-v3', SHELL = VER + '-shell', LIBS = VER + '-libs';
 const PRE = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
 const NAV_TIMEOUT = 4000;   // мс ждём сеть для index.html, потом отдаём кэш (запрос при этом продолжается и обновляет кэш)
 
