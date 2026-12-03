@@ -34,7 +34,7 @@ async function pageStale(req, ev) {   // страница: кэш сразу, о
 	const c = await caches.open(SHELL), hit = (await c.match('index.html')) || (await c.match('./'));
 	const net = fetch(new Request(req.url, { cache: 'no-store' })).then(async r => { await put(c, new Request('index.html'), r.clone(), true); await put(c, new Request('./'), r.clone(), false); return r; });
 	net.catch(() => { });
-	if (hit) { ev.waitUntil(net.catch(() => { })); return hit; }
+	if (hit) { UPD = false; ev.waitUntil(net.catch(() => { })); return hit; }   // страница отдана из кэша = в нём уже свежая версия: «есть обновление» сбрасываем (иначе плашка возвращалась после перезапуска)
 	return net.catch(() => new Response('Нет сети и нет сохранённой копии приложения.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } }));
 }
 async function networkFirst(req, cacheName) {   // запросы с cache:no-store/reload (update.json и т. п.)
