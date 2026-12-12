@@ -3,7 +3,7 @@
 // • index.html (и навигация): из кэша сразу (запуск не ждёт сеть), свежий качается в фоне одним запросом; изменился — страница получает 'updated' и предлагает перезапуск.
 // • Остальные файлы сайта: из кэша сразу, при наличии сети в фоне обновляются (имена файлов не перечисляются).
 // • Сторонние библиотеки (CDN): лениво, по первому использованию; дальше из кэша.
-const VER = 'rh-v5', SHELL = VER + '-shell', LIBS = VER + '-libs';
+const VER = 'rh-v6', SHELL = VER + '-shell', LIBS = VER + '-libs', IMGS = VER + '-imgs', IMG_MAX = 50;
 const PRE = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
 let UPD = false;   // фоновая загрузка нашла новую версию (сообщение могло уйти раньше, чем страница подписалась — повторим по 'hello')
 
@@ -46,6 +46,12 @@ async function staleWhileRevalidate(req, cacheName) {
 	if (hit) { net.catch(() => { }); return hit; }
 	return net;
 }
+async function imgCache(req) {   // картинки товаров (чужой сайт): кэш не более IMG_MAX последних использованных
+	const c = await caches.open(IMGS), hit = await c.match(req);
+	const trim = async () => { const ks = await c.keys(); for (const k of ks.slice(0, Math.max(0, ks.length - IMG_MAX))) await c.delete(k); };
+	if (hit) { await c.put(req, hit.clone()).catch(() => { }); return hit; }   // повторное использование — картинка «свежее» (в конец очереди)
+	const r = await fetch(req); await put(c, req, r.clone(), false); await trim(); return r;
+}
 async function cacheFirst(req) {   // сторонние библиотеки: лениво, по требованию
 	const c = await caches.open(LIBS), hit = await c.match(req);
 	if (hit) return hit;
@@ -60,8 +66,7 @@ self.addEventListener('fetch', e => {
 	if (req.headers.has('range')) return;
 	if (url.origin !== self.location.origin) {   // CDN (pdf.js, tesseract и др.); api.github.com и прочие запросы с данными не кэшируем
 		if (/api\.github\.com|raw\.githubusercontent\.com/.test(url.host)) return;
-		if (req.destination === 'image') return;   // картинки товаров (чужой сайт) идут напрямую в сеть: перехват через SW в части браузеров (Vivaldi, Samsung) ломал загрузку, кэширует сам браузер
-		e.respondWith(cacheFirst(req).catch(() => Response.error())); return;
+		e.respondWith((req.destination === 'image' ? imgCache(req) : cacheFirst(req)).catch(() => Response.error())); return;
 	}
 	if (url.pathname.endsWith('/sw.js')) return;   // сам sw.js браузер обновляет сам
 	const isPage = req.mode === 'navigate' || /\/(index\.html)?$/.test(url.pathname);
