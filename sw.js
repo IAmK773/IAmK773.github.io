@@ -11,7 +11,17 @@ self.addEventListener('install', e => {
 	e.waitUntil((async () => { const c = await caches.open(SHELL); await Promise.allSettled(PRE.map(u => c.add(new Request(u, { cache: 'reload' })))); await self.skipWaiting(); })());
 });
 self.addEventListener('activate', e => {
-	e.waitUntil((async () => { for (const k of await caches.keys()) if (!k.startsWith(VER)) await caches.delete(k); await self.clients.claim(); })());
+	e.waitUntil((async () => {
+		for (const key of await caches.keys()) {
+			if (/^rh-v\d+-(shell|libs|imgs)$/.test(key) && !key.startsWith(VER + '-')) await caches.delete(key);
+		}
+		const shell = await caches.open(SHELL);
+		for (const request of await shell.keys()) {
+			const url = new URL(request.url);
+			if (url.searchParams.has('_') && /\/(update\.json|[^/]+\.zip)$/i.test(url.pathname)) await shell.delete(request);
+		}
+		await self.clients.claim();
+	})());
 });
 self.addEventListener('message', e => { if (e.data === 'refresh') e.waitUntil(refreshShell()); if (e.data === 'skip') self.skipWaiting(); if (e.data === 'hello' && UPD) tell('updated'); });
 
@@ -36,10 +46,6 @@ async function pageStale(req, ev) {   // страница: кэш сразу, о
 	net.catch(() => { });
 	if (hit) { UPD = false; ev.waitUntil(net.catch(() => { })); return hit; }   // страница отдана из кэша = в нём уже свежая версия: «есть обновление» сбрасываем (иначе плашка возвращалась после перезапуска)
 	return net.catch(() => new Response('Нет сети и нет сохранённой копии приложения.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } }));
-}
-async function networkFirst(req, cacheName) {   // запросы с cache:no-store/reload (update.json и т. п.)
-	const c = await caches.open(cacheName);
-	try { const r = await fetch(req); await put(c, req, r.clone(), false); return r; } catch (e) { const m = await c.match(req, { ignoreSearch: true }); if (m) return m; throw e; }
 }
 async function staleWhileRevalidate(req, cacheName) {
 	const c = await caches.open(cacheName), hit = await c.match(req, { ignoreSearch: false }), net = fetch(req).then(async r => { await put(c, req, r.clone(), false); return r; });
@@ -71,6 +77,7 @@ self.addEventListener('fetch', e => {
 	if (url.pathname.endsWith('/sw.js')) return;   // сам sw.js браузер обновляет сам
 	const isPage = req.mode === 'navigate' || /\/(index\.html)?$/.test(url.pathname);
 	if (isPage) { e.respondWith(pageStale(req, e)); return; }
-	if (req.cache === 'no-store' || req.cache === 'reload') { e.respondWith(networkFirst(req, SHELL).catch(() => Response.error())); return; }
+	// Данные проекта уже сохраняются в IndexedDB. Не выдаём старый ZIP вместо обновления.
+	if (req.cache === 'no-store' || req.cache === 'reload') return;
 	e.respondWith(staleWhileRevalidate(req, SHELL).catch(() => Response.error()));
 });
