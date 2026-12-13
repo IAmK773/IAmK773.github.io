@@ -1,67 +1,84 @@
 'use strict';
-// Retail Helper — service worker.
-// • index.html (и навигация): из кэша сразу (запуск не ждёт сеть), свежий качается в фоне одним запросом; изменился — страница получает 'updated' и предлагает перезапуск.
-// • Остальные файлы сайта: из кэша сразу, при наличии сети в фоне обновляются (имена файлов не перечисляются).
-// • Сторонние библиотеки (CDN): лениво, по первому использованию; дальше из кэша.
-const VER = 'rh-v6', SHELL = VER + '-shell', LIBS = VER + '-libs', IMGS = VER + '-imgs', IMG_MAX = 50;
-const PRE = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon.svg', 'icons/apple-touch-icon.png'];
-let UPD = false;   // фоновая загрузка нашла новую версию (сообщение могло уйти раньше, чем страница подписалась — повторим по 'hello')
+// Один Service Worker на домен. HTML и уведомления привязаны к конкретной версии приложения.
+const SHELL = 'rh-v7-shell', LIBS = 'rh-v6-libs', IMGS = 'rh-v6-imgs', IMG_MAX = 50;
+const absolute = path => new URL(path, self.registration.scope).href;
+const manifests = new Map([
+	[absolute('index.html'), absolute('manifest.webmanifest')],
+	[absolute('admin.html'), absolute('admin.webmanifest')],
+]);
+function pageFor(url) {
+	const path = new URL(url);
+	path.search = path.hash = '';
+	if (path.href === absolute('./')) return absolute('index.html');
+	return manifests.has(path.href) ? path.href : null;
+}
+const updated = new Set(), loading = new Map();
+self.addEventListener('install', event => event.waitUntil((async () => {
+	const shell = await caches.open(SHELL);
+	const files = [...manifests.keys(), ...manifests.values(), ...['icon-192.png', 'icon-512.png', 'icon-maskable-192.png',
+		'icon-maskable-512.png', 'icon.svg', 'apple-touch-icon.png', 'favicon-32.png'].map(file => absolute('icons/' + file))];
+	await shell.addAll(files.map(url => new Request(url, { cache: 'reload' })));
+	await self.skipWaiting();
+})()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+	for (const key of await caches.keys()) {
+		if (/^rh-v\d+-shell$/.test(key) && key !== SHELL) await caches.delete(key);
+	}
+	await self.clients.claim();
+})()));
 
-self.addEventListener('install', e => {
-	e.waitUntil((async () => { const c = await caches.open(SHELL); await Promise.allSettled(PRE.map(u => c.add(new Request(u, { cache: 'reload' })))); await self.skipWaiting(); })());
-});
-self.addEventListener('activate', e => {
-	e.waitUntil((async () => {
-		for (const key of await caches.keys()) {
-			if (/^rh-v\d+-(shell|libs|imgs)$/.test(key) && !key.startsWith(VER + '-')) await caches.delete(key);
+async function changed(old, fresh) {
+	if (!old) return false;
+	const tag = fresh.headers.get('etag');
+	if (tag && old.headers.get('etag') === tag) return false;
+	const a = new Uint8Array(await old.arrayBuffer()), b = new Uint8Array(await fresh.clone().arrayBuffer());
+	return a.length !== b.length || a.some((value, i) => value !== b[i]);
+}
+async function refresh(url) {
+	const cache = await caches.open(SHELL);
+	const fresh = await fetch(url, { cache: 'no-store' });
+	if (!fresh.ok) return fresh;
+	const page = manifests.has(url);
+	const notify = page && await changed(await cache.match(url), fresh);
+	await cache.put(url, fresh.clone());
+	if (notify) {
+		updated.add(url);
+		for (const client of await self.clients.matchAll({ type: 'window' })) {
+			if (pageFor(client.url) === url) client.postMessage('updated');
 		}
-		const shell = await caches.open(SHELL);
-		for (const request of await shell.keys()) {
-			const url = new URL(request.url);
-			if (url.searchParams.has('_') && /\/(update\.json|[^/]+\.zip)$/i.test(url.pathname)) await shell.delete(request);
-		}
-		await self.clients.claim();
-	})());
+	}
+	return fresh;
+}
+function revalidate(url) {
+	if (!loading.has(url)) loading.set(url, refresh(url).finally(() => loading.delete(url)));
+	return loading.get(url);
+}
+self.addEventListener('message', event => {
+	const page = event.source && pageFor(event.source.url);
+	if (!page) return;
+	if (event.data === 'hello' && updated.has(page)) event.source.postMessage('updated');
+	if (event.data === 'refresh') event.waitUntil(Promise.allSettled([revalidate(page), revalidate(manifests.get(page))]));
 });
-self.addEventListener('message', e => { if (e.data === 'refresh') e.waitUntil(refreshShell()); if (e.data === 'skip') self.skipWaiting(); if (e.data === 'hello' && UPD) tell('updated'); });
-
-const tell = async msg => { for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage(msg); };
-const same = async (a, b) => { try { const [x, y] = [await a.clone().arrayBuffer(), await b.clone().arrayBuffer()]; if (x.byteLength !== y.byteLength) return false; const p = new Uint8Array(x), q = new Uint8Array(y); for (let i = 0; i < p.length; i++) if (p[i] !== q[i]) return false; return true; } catch (e) { return false; } };
-async function put(cache, req, res, notify) {   // кладёт ответ в кэш; для страницы сообщает, если она изменилась
-	if (!res || !(res.ok || res.type === 'opaque')) return;
-	let changed = false;
-	if (notify) { const old = await cache.match(req, { ignoreSearch: true }); changed = !!old && !(await same(old, res)); }
-	await cache.put(req, res.clone());
-	if (changed) { UPD = true; tell('updated'); }
+function serveShell(event, url) {
+	const cached = caches.open(SHELL).then(cache => cache.match(url));
+	const network = cached.then(() => revalidate(url));
+	event.waitUntil(network.then(() => {}, () => {}));
+	event.respondWith(cached.then(hit => hit || network.then(response => response.clone()).catch(() =>
+		new Response('Нет сети и сохранённой копии приложения.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))));
 }
-async function refreshShell() {   // проверка свежести: index.html и манифест
-	if (!self.navigator.onLine && self.navigator.onLine !== undefined) return;
-	const c = await caches.open(SHELL);
-	for (const u of ['index.html', 'manifest.webmanifest']) { try { const r = await fetch(new Request(u, { cache: 'no-store' })); await put(c, new Request(u), r, u === 'index.html'); if (u === 'index.html') await put(c, new Request('./'), r.clone(), false); } catch (e) { /* офлайн */ } }
-}
-
-async function pageStale(req, ev) {   // страница: кэш сразу, обновление — в фоне (один запрос); кэша ещё нет (первый запуск) — из сети
-	const c = await caches.open(SHELL), hit = (await c.match('index.html')) || (await c.match('./'));
-	const net = fetch(new Request(req.url, { cache: 'no-store' })).then(async r => { await put(c, new Request('index.html'), r.clone(), true); await put(c, new Request('./'), r.clone(), false); return r; });
-	net.catch(() => { });
-	if (hit) { UPD = false; ev.waitUntil(net.catch(() => { })); return hit; }   // страница отдана из кэша = в нём уже свежая версия: «есть обновление» сбрасываем (иначе плашка возвращалась после перезапуска)
-	return net.catch(() => new Response('Нет сети и нет сохранённой копии приложения.', { status: 503, headers: { 'content-type': 'text/plain; charset=utf-8' } }));
-}
-async function staleWhileRevalidate(req, cacheName) {
-	const c = await caches.open(cacheName), hit = await c.match(req, { ignoreSearch: false }), net = fetch(req).then(async r => { await put(c, req, r.clone(), false); return r; });
-	if (hit) { net.catch(() => { }); return hit; }
-	return net;
+async function put(cache, request, response) {
+	if (response.ok || response.type === 'opaque') await cache.put(request, response.clone());
 }
 async function imgCache(req) {   // картинки товаров (чужой сайт): кэш не более IMG_MAX последних использованных
 	const c = await caches.open(IMGS), hit = await c.match(req);
 	const trim = async () => { const ks = await c.keys(); for (const k of ks.slice(0, Math.max(0, ks.length - IMG_MAX))) await c.delete(k); };
 	if (hit) { await c.put(req, hit.clone()).catch(() => { }); return hit; }   // повторное использование — картинка «свежее» (в конец очереди)
-	const r = await fetch(req); await put(c, req, r.clone(), false); await trim(); return r;
+	const r = await fetch(req); await put(c, req, r); await trim(); return r;
 }
 async function cacheFirst(req) {   // сторонние библиотеки: лениво, по требованию
 	const c = await caches.open(LIBS), hit = await c.match(req);
 	if (hit) return hit;
-	const r = await fetch(req); await put(c, req, r.clone(), false); return r;
+	const r = await fetch(req); await put(c, req, r); return r;
 }
 
 self.addEventListener('fetch', e => {
@@ -74,10 +91,16 @@ self.addEventListener('fetch', e => {
 		if (/api\.github\.com|raw\.githubusercontent\.com/.test(url.host)) return;
 		e.respondWith((req.destination === 'image' ? imgCache(req) : cacheFirst(req)).catch(() => Response.error())); return;
 	}
-	if (url.pathname.endsWith('/sw.js')) return;   // сам sw.js браузер обновляет сам
-	const isPage = req.mode === 'navigate' || /\/(index\.html)?$/.test(url.pathname);
-	if (isPage) { e.respondWith(pageStale(req, e)); return; }
-	// Данные проекта уже сохраняются в IndexedDB. Не выдаём старый ZIP вместо обновления.
+	const page = pageFor(req.url);
+	if (page) {
+		if (req.mode === 'navigate') updated.delete(page);
+		serveShell(e, page);
+		return;
+	}
 	if (req.cache === 'no-store' || req.cache === 'reload') return;
-	e.respondWith(staleWhileRevalidate(req, SHELL).catch(() => Response.error()));
+	const path = new URL(url.pathname, url.origin).href;
+	if ([...manifests.values()].includes(path)) serveShell(e, path);
+	else if (path.startsWith(absolute('icons/'))) {
+		e.respondWith(caches.open(SHELL).then(async cache => (await cache.match(path)) || fetch(req)));
+	}
 });
