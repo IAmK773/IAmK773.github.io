@@ -1,5 +1,28 @@
 {
-  "filename": "context.zip",
+  "filename": "update/context.zip",
   "date": "2026-12-16T02:06:47.932Z",
-  "dataVer": 6
+  "dataVer": 7,
+  "files": {
+    "context.json": "6b79dd759d4a300f4a9d1d4dd7c3edc3a4680268ce21914981244f778a0de30d",
+    "Верх.png": "3d151206f04ad770de656499f6e206e0f4d8b3397476ba0880f1fa80b03c0e33",
+    "Цоколь.png": "fce5a99db22c8c043d23e17d096de3e849a9b551adee56b4d3510c3bbc483598",
+    "stock/0/stk_14.12.stk": "cb0e40b66fa2dee7ed6a22a7d53ebb5b5a01edccd9aef476f6f30ff51796f57c",
+    "stock/gdb.json": "700d84de7bb48e176b2bfafa357355dcd396ef732781ab486eb41eec72791a84",
+    "stock/x/14.12/mxj02ysf9e4gy.txt": "c444bbcf7107bea629869bc6021817be9329e1c29c57c5eca9b27bedf836f011",
+    "stock/x/14.12/mxj02yxlxolfs.txt": "446ad937e6dd3157d95972732de8fc8f7890d81f1d39ffe8c79665832d384c66",
+    "stock/x/14.12/mxj02yyq39aew.txt": "e65aafcc391195c574c90bc440adb7fbbc2f251199750b644f048a9482c90bd6",
+    "stock/x/14.12/mxj02yysbyd6a.txt": "95e7f66b27092484ad3239f42655b196a9a2ab8d4829051c046a941faacb1aa1",
+    "stock/x/14.12/mxj02yyu9xt33.txt": "6cce1ce3ba5454947a1835d69af4d55cbfdd39f073c8c586568eb3b367769bd3",
+    "stock/x/14.12/mxolnphy5xil6.txt": "25f930923b8f8e3d54d2126ecbc918fa9bc3867ee787be67a02ad94067cdeee2",
+    "stock/x/14.12/mxolrdllp0uro.txt": "1d21aeb614296b9512f1295890c1a89543d8d38f699b04aa407a67c16cf1536c",
+    "stock/x/14.12/mxoluj5dggyki.txt": "bc39fd084abefdd54c33120e27a76d98179815f25b8fbcaf3fb828dd28d0fda7",
+    "stock/x/14.12/mxoxm5xmvb90g.json": "62bf3f1d52e4883fde657820efac28ab59d956885cfb8603de66fe19132b5e4a",
+    "stock/x/14.12/mxoxm60z5mrln.json": "7d1be68791386abff01e1f889d0ee3f026bbcd39cc003f5ac95ec4522f834512",
+    "stock/x/14.12/mxpdxa59xh522.json": "e2a3eb1229e5b44aafcbcbdd6cd1c72aa37f2b7218a2339fc1568168cec38322",
+    "stock/x/14.12/mxpdxa5dnlv5z.json": "8aed15649ebb228faa6d00278ee3a98641697c6876a759860f697cc0212909ac",
+    "stock/x/14.12/mxpdxa54ik95g.json": "a3f2a42a683811af03881c149a1169d24047b38744fc470f60358ee78a8aeb1b",
+    "stock/aux.json": "484dfcefe79b121b8eaca48ee7c0350dc9b9a608d8fc2e57ac7bee24b1dae126",
+    "stock/otb.json": "dca064f4dd4475c44f8ecb2a4d5e7ba0ea05831c60c749008deaaf808a818973",
+    "stock/meta.json": "92a9c0315a85a703c04c2db81cd309d78a16a1c38241ce56cd20c0059ee372a7"
+  }
 }
