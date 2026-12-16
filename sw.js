@@ -12,7 +12,7 @@ function pageFor(url) {
 	if (path.href === absolute('./')) return absolute('index.html');
 	return manifests.has(path.href) ? path.href : null;
 }
-const updated = new Set(), loading = new Map();
+const updated = new Set(), loading = new Map(), validated = new Map();
 self.addEventListener('install', event => event.waitUntil((async () => {
 	const shell = await caches.open(SHELL);
 	// До замены оболочки сохраняем ссылки на обе старые страницы для уже открытых клиентов.
@@ -43,7 +43,7 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 // Идентификатор находится в открывающем теге html. Не читаем всю сборку при возврате из фона.
 async function sendVersion(page, client) {
 	const cached = await (await caches.open(SHELL)).match(page);
-	if (!cached?.body) return;
+	if (!cached?.body) return client.postMessage(null);
 	const reader = cached.body.getReader(), decoder = new TextDecoder();
 	let header = "";
 	try {
@@ -57,7 +57,7 @@ async function sendVersion(page, client) {
 	}
 	const build = header.match(/data-build="([a-f0-9]+)"/)?.[1];
 	const edition = header.match(/data-edition="(work|admin)"/)?.[1];
-	if (build && edition) client.postMessage({type:"version",build,edition});
+	client.postMessage(build && edition ? {type:"version",build,edition} : null);
 }
 async function changed(old, fresh) {
 	if (!old) return false;
@@ -80,6 +80,7 @@ async function refresh(url) {
 			if (pageFor(client.url) === url) client.postMessage('updated');
 		}
 	}
+	if (page) validated.set(url,Date.now());
 	return fresh;
 }
 function revalidate(url) {
@@ -89,6 +90,17 @@ function revalidate(url) {
 self.addEventListener('message', event => {
 	const page = event.source && pageFor(event.source.url);
 	if (!page) return;
+	if (event.data?.type === "check" && event.ports?.[0]) {
+		const port = event.ports[0];
+		event.waitUntil((async () => {
+			// При запуске навигация уже запустила revalidate для этой страницы.
+			if (event.data.manual || loading.has(page) || Date.now() - (validated.get(page) || 0) > 10000) {
+				const response = await revalidate(page);
+				if (!response.ok) throw Error("HTTP " + response.status);
+			}
+			await sendVersion(page,port);
+		})().catch(()=>port.postMessage(null)));
+	}
 	if (event.data === 'version') event.waitUntil(sendVersion(page,event.source));
 	if (event.data === 'hello' && updated.has(page)) event.source.postMessage('updated');
 	if (event.data === 'refresh') event.waitUntil(Promise.allSettled([revalidate(page), revalidate(manifests.get(page))]));
