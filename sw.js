@@ -12,6 +12,7 @@ function pageFor(url) {
 	if (path.href === absolute('./')) return absolute('index.html');
 	return manifests.has(path.href) ? path.href : null;
 }
+const iconUrl = path => path + '?v=2';
 const updated = new Set(), loading = new Map(), validated = new Map();
 self.addEventListener('install', event => event.waitUntil((async () => {
 	const shell = await caches.open(SHELL);
@@ -21,7 +22,7 @@ self.addEventListener('install', event => event.waitUntil((async () => {
 		for (const url of manifests.keys()) before.set(url, await shell.match(url));
 	}
 	const files = [...manifests.keys(), ...manifests.values(), ...['icon-192.png', 'icon-512.png', 'icon-maskable-192.png',
-		'icon-maskable-512.png', 'icon.svg', 'apple-touch-icon.png', 'favicon-32.png'].map(file => absolute('icons/' + file))];
+		'icon-maskable-512.png', 'icon.svg', 'apple-touch-icon.png', 'favicon-32.png'].map(file => iconUrl(absolute('icons/' + file)))];
 	await shell.addAll(files.map(url => new Request(url, { cache: 'reload' })));
 	for (const [url, old] of before) {
 		if (old && await changed(old, await shell.match(url))) updated.add(url);
@@ -147,6 +148,6 @@ self.addEventListener('fetch', e => {
 	const path = new URL(url.pathname, url.origin).href;
 	if ([...manifests.values()].includes(path)) serveShell(e, path);
 	else if (path.startsWith(absolute('icons/'))) {
-		e.respondWith(caches.open(SHELL).then(async cache => (await cache.match(path)) || fetch(req)));
+		e.respondWith(caches.open(SHELL).then(async cache => (await cache.match(iconUrl(path))) || fetch(req)));
 	}
 });
