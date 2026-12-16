@@ -15,9 +15,17 @@ function pageFor(url) {
 const updated = new Set(), loading = new Map();
 self.addEventListener('install', event => event.waitUntil((async () => {
 	const shell = await caches.open(SHELL);
+	// До замены оболочки сохраняем ссылки на обе старые страницы для уже открытых клиентов.
+	const before = new Map();
+	if (self.registration.active) {
+		for (const url of manifests.keys()) before.set(url, await shell.match(url));
+	}
 	const files = [...manifests.keys(), ...manifests.values(), ...['icon-192.png', 'icon-512.png', 'icon-maskable-192.png',
 		'icon-maskable-512.png', 'icon.svg', 'apple-touch-icon.png', 'favicon-32.png'].map(file => absolute('icons/' + file))];
 	await shell.addAll(files.map(url => new Request(url, { cache: 'reload' })));
+	for (const [url, old] of before) {
+		if (old && await changed(old, await shell.match(url))) updated.add(url);
+	}
 	await self.skipWaiting();
 })()));
 self.addEventListener('activate', event => event.waitUntil((async () => {
@@ -25,8 +33,32 @@ self.addEventListener('activate', event => event.waitUntil((async () => {
 		if (/^rh-v\d+-shell$/.test(key) && key !== SHELL) await caches.delete(key);
 	}
 	await self.clients.claim();
+	if (updated.size) {
+		for (const client of await self.clients.matchAll({ type: 'window' })) {
+			if (updated.has(pageFor(client.url))) client.postMessage('updated');
+		}
+	}
 })()));
 
+// Идентификатор находится в открывающем теге html. Не читаем всю сборку при возврате из фона.
+async function sendVersion(page, client) {
+	const cached = await (await caches.open(SHELL)).match(page);
+	if (!cached?.body) return;
+	const reader = cached.body.getReader(), decoder = new TextDecoder();
+	let header = "";
+	try {
+		while (header.length < 512 && !header.includes("<head>")) {
+			const {done,value} = await reader.read();
+			if (done) break;
+			header += decoder.decode(value.subarray(0,512));
+		}
+	} finally {
+		reader.cancel().catch(() => {});
+	}
+	const build = header.match(/data-build="([a-f0-9]+)"/)?.[1];
+	const edition = header.match(/data-edition="(work|admin)"/)?.[1];
+	if (build && edition) client.postMessage({type:"version",build,edition});
+}
 async function changed(old, fresh) {
 	if (!old) return false;
 	const tag = fresh.headers.get('etag');
@@ -36,11 +68,12 @@ async function changed(old, fresh) {
 }
 async function refresh(url) {
 	const cache = await caches.open(SHELL);
-	const fresh = await fetch(url, { cache: 'no-store' });
+	const fresh = await fetch(url, { cache: 'no-cache' });
 	if (!fresh.ok) return fresh;
 	const page = manifests.has(url);
-	const notify = page && await changed(await cache.match(url), fresh);
-	await cache.put(url, fresh.clone());
+	const old = page && await cache.match(url);
+	const notify = page && await changed(old, fresh);
+	if (!old || notify) await cache.put(url, fresh.clone());
 	if (notify) {
 		updated.add(url);
 		for (const client of await self.clients.matchAll({ type: 'window' })) {
@@ -56,6 +89,7 @@ function revalidate(url) {
 self.addEventListener('message', event => {
 	const page = event.source && pageFor(event.source.url);
 	if (!page) return;
+	if (event.data === 'version') event.waitUntil(sendVersion(page,event.source));
 	if (event.data === 'hello' && updated.has(page)) event.source.postMessage('updated');
 	if (event.data === 'refresh') event.waitUntil(Promise.allSettled([revalidate(page), revalidate(manifests.get(page))]));
 });
