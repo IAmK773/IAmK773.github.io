@@ -12,7 +12,7 @@ function pageFor(url) {
 	if (path.href === absolute('./')) return absolute('index.html');
 	return manifests.has(path.href) ? path.href : null;
 }
-const iconUrl = path => path + '?v=2';
+const iconUrl = path => path + '?v=3';
 const updated = new Set(), loading = new Map(), validated = new Map();
 self.addEventListener('install', event => event.waitUntil((async () => {
 	const shell = await caches.open(SHELL);
