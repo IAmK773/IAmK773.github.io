@@ -1,9 +1,9 @@
 {
   "filename": "update/context.zip",
-  "date": "2026-12-16T02:06:47.932Z",
+  "date": "2026-12-17T14:20:21.562Z",
   "dataVer": 7,
   "files": {
-    "context.json": "6b79dd759d4a300f4a9d1d4dd7c3edc3a4680268ce21914981244f778a0de30d",
+    "context.json": "2ec8019c30b12a4680f26bb6e2944a2659cffdd5f0d62eca6560399ebc8303bf",
     "Верх.png": "3d151206f04ad770de656499f6e206e0f4d8b3397476ba0880f1fa80b03c0e33",
     "Цоколь.png": "fce5a99db22c8c043d23e17d096de3e849a9b551adee56b4d3510c3bbc483598",
     "stock/0/stk_14.12.stk": "cb0e40b66fa2dee7ed6a22a7d53ebb5b5a01edccd9aef476f6f30ff51796f57c",
@@ -20,9 +20,10 @@
     "stock/x/14.12/mxoxm60z5mrln.json": "7d1be68791386abff01e1f889d0ee3f026bbcd39cc003f5ac95ec4522f834512",
     "stock/x/14.12/mxpdxa59xh522.json": "e2a3eb1229e5b44aafcbcbdd6cd1c72aa37f2b7218a2339fc1568168cec38322",
     "stock/x/14.12/mxpdxa5dnlv5z.json": "8aed15649ebb228faa6d00278ee3a98641697c6876a759860f697cc0212909ac",
-    "stock/x/14.12/mxpdxa54ik95g.json": "a3f2a42a683811af03881c149a1169d24047b38744fc470f60358ee78a8aeb1b",
-    "stock/aux.json": "484dfcefe79b121b8eaca48ee7c0350dc9b9a608d8fc2e57ac7bee24b1dae126",
-    "stock/otb.json": "dca064f4dd4475c44f8ecb2a4d5e7ba0ea05831c60c749008deaaf808a818973",
+    "stock/x/14.12/mxpoxxmehn91f.json": "f47750f2da911231a72b5642c7752ccb6813a3e9b007cda40219f456b931c40a",
+    "stock/x/14.12/mxpovw4qpvc3p.json": "10130fb51b14a4239d9951a21c3da281012131b866fb5fb342073315d8743668",
+    "stock/aux.json": "4b888658afeafe7e9c2fddb636f418e3ac9f8d4168fe5467b0860ce9b965fdc0",
+    "stock/otb.json": "741521f436c9c09830ea801e5d9c99ecd0639d804a0521b86a227ae8ca7c2587",
     "stock/meta.json": "92a9c0315a85a703c04c2db81cd309d78a16a1c38241ce56cd20c0059ee372a7"
   }
 }
