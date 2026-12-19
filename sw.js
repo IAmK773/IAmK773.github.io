@@ -133,7 +133,7 @@ self.addEventListener('fetch', e => {
 	if (req.method !== 'GET') return;
 	const url = new URL(req.url);
 	if (!/^https?:$/.test(url.protocol)) return;
-	if (req.headers.has('range')) return;
+	if (req.headers.has('range') || url.hostname.endsWith('.supabase.co') || req.headers.has('authorization')) return;
 	if (url.origin !== self.location.origin) {   // CDN (pdf.js, tesseract и др.); api.github.com и прочие запросы с данными не кэшируем
 		if (/api\.github\.com|raw\.githubusercontent\.com/.test(url.host)) return;
 		e.respondWith((req.destination === 'image' ? imgCache(req) : cacheFirst(req)).catch(() => Response.error())); return;
