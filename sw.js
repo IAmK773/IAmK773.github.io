@@ -6,6 +6,7 @@ const absolute=path=>new URL(path,self.registration.scope).href;
 const INDEX=absolute("index.html"), ADDON=absolute("admin-addon.js"), META=absolute("app-release.json"), CURRENT=absolute("__rh_current_release__");
 const MANIFEST=absolute("manifest.webmanifest"), iconUrl=path=>path+"?v=3";
 const validBuild=x=>typeof x==="string"&&/^[a-f0-9]{20}$/.test(x);
+const validRelease=x=>Number.isSafeInteger(x)&&x>=0;
 function pageFor(url){
 	const path=new URL(url);path.search=path.hash="";
 	return [absolute("./"),INDEX,absolute("admin.html")].includes(path.href)?INDEX:null;
@@ -31,9 +32,11 @@ async function refresh(){
 	const descriptor=await fetch(META,{cache:"no-cache"});
 	if(!descriptor.ok)throw Error("HTTP "+descriptor.status);
 	const meta=await descriptor.json();
-	if(!validBuild(meta?.build)||![meta.index,meta.admin].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)))throw Error("Некорректное описание сборки");
+	if(!validBuild(meta?.build)||!validRelease(meta?.release)||![meta.index,meta.admin].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)))throw Error("Некорректное описание сборки");
+	// Старый ответ CDN или активного Service Worker не должен откатывать рабочую пару.
+	if(validRelease(previous?.release)&&meta.release<previous.release)throw Error("Устаревшее описание сборки");
 	const cache=await caches.open(RELEASE+meta.build);
-	if(previous?.build===meta.build&&await cache.match(INDEX)&&await cache.match(ADDON)){
+	if(previous?.build===meta.build&&previous.index===meta.index&&previous.admin===meta.admin&&previous.release===meta.release&&await cache.match(INDEX)&&await cache.match(ADDON)){
 		validated=Date.now();return previous;
 	}
 	const [index,addon]=await Promise.all([fetch(INDEX,{cache:"reload"}),fetch(ADDON,{cache:"reload"})]);
@@ -67,7 +70,7 @@ async function sendVersion(client,source){
 	const meta=await current();
 	// edition остаётся только для обратной совместимости уже открытых старых страниц.
 	const edition=new URL(source.url).pathname.endsWith("/admin.html")?"admin":"work";
-	client.postMessage(meta?{type:"version",build:meta.build,edition}:null);
+	client.postMessage(meta?{type:"version",build:meta.build,release:meta.release,edition}:null);
 }
 self.addEventListener("message",event=>{
 	if(!event.source||!pageFor(event.source.url))return;
