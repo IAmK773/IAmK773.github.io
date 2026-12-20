@@ -1,117 +1,107 @@
-'use strict';
-// Один Service Worker на домен. HTML и уведомления привязаны к конкретной версии приложения.
-const SHELL = 'rh-v7-shell', LIBS = 'rh-v6-libs', IMGS = 'rh-v6-imgs', IMG_MAX = 50;
-const absolute = path => new URL(path, self.registration.scope).href;
-const manifests = new Map([
-	[absolute('index.html'), absolute('manifest.webmanifest')],
-	[absolute('admin.html'), absolute('admin.webmanifest')],
-]);
-function pageFor(url) {
-	const path = new URL(url);
-	path.search = path.hash = '';
-	if (path.href === absolute('./')) return absolute('index.html');
-	return manifests.has(path.href) ? path.href : null;
+"use strict";
+// Горячий старт из проверенной пары файлов. Единственная запись current
+// переключает обе части одновременно после проверки SHA-256.
+const SHELL="rh-v8-shell", RELEASE="rh-v8-release-", LIBS="rh-v6-libs", IMGS="rh-v6-imgs", IMG_MAX=50;
+const absolute=path=>new URL(path,self.registration.scope).href;
+const INDEX=absolute("index.html"), ADDON=absolute("admin-addon.js"), META=absolute("app-release.json"), CURRENT=absolute("__rh_current_release__");
+const MANIFEST=absolute("manifest.webmanifest"), iconUrl=path=>path+"?v=3";
+const validBuild=x=>typeof x==="string"&&/^[a-f0-9]{20}$/.test(x);
+function pageFor(url){
+	const path=new URL(url);path.search=path.hash="";
+	return [absolute("./"),INDEX,absolute("admin.html")].includes(path.href)?INDEX:null;
 }
-const iconUrl = path => path + '?v=3';
-const updated = new Set(), loading = new Map(), validated = new Map();
-self.addEventListener('install', event => event.waitUntil((async () => {
-	const shell = await caches.open(SHELL);
-	// До замены оболочки сохраняем ссылки на обе старые страницы для уже открытых клиентов.
-	const before = new Map();
-	if (self.registration.active) {
-		for (const url of manifests.keys()) before.set(url, await shell.match(url));
+async function current(){
+	const response=await (await caches.open(SHELL)).match(CURRENT);
+	try{const value=await response?.json();return validBuild(value?.build)?value:null;}catch{return null;}
+}
+async function sha(response){
+	const bytes=await crypto.subtle.digest("SHA-256",await response.clone().arrayBuffer());
+	return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
+}
+async function notify(){
+	for(const client of await self.clients.matchAll({type:"window"}))if(pageFor(client.url))client.postMessage("updated");
+}
+async function trim(build){
+	const names=(await caches.keys()).filter(name=>name.startsWith(RELEASE)&&name!==RELEASE+build);
+	for(const name of names.slice(0,Math.max(0,names.length-2)))await caches.delete(name);
+}
+let loading=null, validated=0;
+async function refresh(){
+	const previous=await current();
+	const descriptor=await fetch(META,{cache:"no-cache"});
+	if(!descriptor.ok)throw Error("HTTP "+descriptor.status);
+	const meta=await descriptor.json();
+	if(!validBuild(meta?.build)||![meta.index,meta.admin].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)))throw Error("Некорректное описание сборки");
+	const cache=await caches.open(RELEASE+meta.build);
+	if(previous?.build===meta.build&&await cache.match(INDEX)&&await cache.match(ADDON)){
+		validated=Date.now();return previous;
 	}
-	const files = [...manifests.keys(), ...manifests.values(), ...['icon-192.png', 'icon-512.png', 'icon-maskable-192.png',
-		'icon-maskable-512.png', 'icon.svg', 'apple-touch-icon.png', 'favicon-32.png'].map(file => iconUrl(absolute('icons/' + file)))];
-	await shell.addAll(files.map(url => new Request(url, { cache: 'reload' })));
-	for (const [url, old] of before) {
-		if (old && await changed(old, await shell.match(url))) updated.add(url);
-	}
+	const [index,addon]=await Promise.all([fetch(INDEX,{cache:"reload"}),fetch(ADDON,{cache:"reload"})]);
+	if(!index.ok||!addon.ok||await sha(index)!==meta.index||await sha(addon)!==meta.admin)throw Error("Неполная или несовместимая сборка");
+	await Promise.all([cache.put(INDEX,index),cache.put(ADDON,addon)]);
+	const shell=await caches.open(SHELL);
+	await shell.put(CURRENT,new Response(JSON.stringify(meta),{headers:{"Content-Type":"application/json"}}));
+	validated=Date.now();
+	await trim(meta.build).catch(()=>{});
+	if(previous?.build!==meta.build)await notify();
+	return meta;
+}
+function revalidate(){
+	if(!loading)loading=refresh().finally(()=>loading=null);
+	return loading;
+}
+self.addEventListener("install",event=>event.waitUntil((async()=>{
+	await revalidate();
+	const shell=await caches.open(SHELL);
+	const files=[MANIFEST,...["icon-192.png","icon-512.png","icon-maskable-192.png","icon-maskable-512.png","icon.svg","apple-touch-icon.png","favicon-32.png"].map(file=>iconUrl(absolute("icons/"+file)))];
+	await shell.addAll(files.map(url=>new Request(url,{cache:"reload"})));
 	await self.skipWaiting();
 })()));
-self.addEventListener('activate', event => event.waitUntil((async () => {
-	for (const key of await caches.keys()) {
-		if (/^rh-v\d+-shell$/.test(key) && key !== SHELL) await caches.delete(key);
-	}
+self.addEventListener("activate",event=>event.waitUntil((async()=>{
 	await self.clients.claim();
-	if (updated.size) {
-		for (const client of await self.clients.matchAll({ type: 'window' })) {
-			if (updated.has(pageFor(client.url))) client.postMessage('updated');
-		}
-	}
+	await notify();
+	// Старый worker мог использовать эти кэши до активации новой полной пары.
+	for(const key of await caches.keys())if(/^rh-v\d+-shell$/.test(key)&&key!==SHELL)await caches.delete(key);
 })()));
-
-// Идентификатор находится в открывающем теге html. Не читаем всю сборку при возврате из фона.
-async function sendVersion(page, client) {
-	const cached = await (await caches.open(SHELL)).match(page);
-	if (!cached?.body) return client.postMessage(null);
-	const reader = cached.body.getReader(), decoder = new TextDecoder();
-	let header = "";
-	try {
-		while (header.length < 512 && !header.includes("<head>")) {
-			const {done,value} = await reader.read();
-			if (done) break;
-			header += decoder.decode(value.subarray(0,512));
-		}
-	} finally {
-		reader.cancel().catch(() => {});
-	}
-	const build = header.match(/data-build="([a-f0-9]+)"/)?.[1];
-	const edition = header.match(/data-edition="(work|admin)"/)?.[1];
-	client.postMessage(build && edition ? {type:"version",build,edition} : null);
+async function sendVersion(client,source){
+	const meta=await current();
+	// edition остаётся только для обратной совместимости уже открытых старых страниц.
+	const edition=new URL(source.url).pathname.endsWith("/admin.html")?"admin":"work";
+	client.postMessage(meta?{type:"version",build:meta.build,edition}:null);
 }
-async function changed(old, fresh) {
-	if (!old) return false;
-	const tag = fresh.headers.get('etag');
-	if (tag && old.headers.get('etag') === tag) return false;
-	const a = new Uint8Array(await old.arrayBuffer()), b = new Uint8Array(await fresh.clone().arrayBuffer());
-	return a.length !== b.length || a.some((value, i) => value !== b[i]);
-}
-async function refresh(url) {
-	const cache = await caches.open(SHELL);
-	const fresh = await fetch(url, { cache: 'no-cache' });
-	if (!fresh.ok) return fresh;
-	const page = manifests.has(url);
-	const old = page && await cache.match(url);
-	const notify = page && await changed(old, fresh);
-	if (!old || notify) await cache.put(url, fresh.clone());
-	if (notify) {
-		updated.add(url);
-		for (const client of await self.clients.matchAll({ type: 'window' })) {
-			if (pageFor(client.url) === url) client.postMessage('updated');
-		}
-	}
-	if (page) validated.set(url,Date.now());
-	return fresh;
-}
-function revalidate(url) {
-	if (!loading.has(url)) loading.set(url, refresh(url).finally(() => loading.delete(url)));
-	return loading.get(url);
-}
-self.addEventListener('message', event => {
-	const page = event.source && pageFor(event.source.url);
-	if (!page) return;
-	if (event.data?.type === "check" && event.ports?.[0]) {
-		const port = event.ports[0];
-		event.waitUntil((async () => {
-			// При запуске навигация уже запустила revalidate для этой страницы.
-			if (event.data.manual || loading.has(page) || Date.now() - (validated.get(page) || 0) > 10000) {
-				const response = await revalidate(page);
-				if (!response.ok) throw Error("HTTP " + response.status);
-			}
-			await sendVersion(page,port);
+self.addEventListener("message",event=>{
+	if(!event.source||!pageFor(event.source.url))return;
+	if(event.data?.type==="check"&&event.ports?.[0]){
+		const port=event.ports[0];
+		event.waitUntil((async()=>{
+			if(event.data.manual||loading||Date.now()-validated>10000)await revalidate().catch(()=>{});
+			await sendVersion(port,event.source);
 		})().catch(()=>port.postMessage(null)));
 	}
-	if (event.data === 'version') event.waitUntil(sendVersion(page,event.source));
-	if (event.data === 'hello' && updated.has(page)) event.source.postMessage('updated');
-	if (event.data === 'refresh') event.waitUntil(Promise.allSettled([revalidate(page), revalidate(manifests.get(page))]));
+	if(event.data==="version")event.waitUntil(sendVersion(event.source,event.source));
+	if(event.data==="refresh")event.waitUntil(revalidate().catch(()=>{}));
 });
-function serveShell(event, url) {
-	const cached = caches.open(SHELL).then(cache => cache.match(url));
-	const network = cached.then(() => revalidate(url));
-	event.waitUntil(network.then(() => {}, () => {}));
-	event.respondWith(cached.then(hit => hit || network.then(response => response.clone()).catch(() =>
-		new Response('Нет сети и сохранённой копии приложения.', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))));
+const unavailable=()=>new Response("Нет сети и сохранённой совместимой сборки.",{status:503,headers:{"Content-Type":"text/plain; charset=utf-8"}});
+async function releaseFile(path,build){
+	const meta=build?{build}:await current();
+	if(!meta||!(await caches.keys()).includes(RELEASE+meta.build))return null;
+	return (await caches.open(RELEASE+meta.build)).match(path);
+}
+function serveIndex(event){
+	const hit=releaseFile(INDEX);
+	const network=hit.then(()=>revalidate());
+	event.waitUntil(network.catch(()=>{}));
+	event.respondWith(hit.then(async cached=>cached||(await network,await releaseFile(INDEX))||unavailable()).catch(unavailable));
+}
+function serveAddon(event,url){
+	const build=url.searchParams.get("v");
+	if(build&&!validBuild(build)){event.respondWith(Promise.resolve(unavailable()));return;}
+	event.respondWith((async()=>{
+		let hit=await releaseFile(ADDON,build);
+		if(hit)return hit;
+		await revalidate().catch(()=>{});
+		return await releaseFile(ADDON,build)||unavailable();
+	})().catch(unavailable));
 }
 async function put(cache, request, response) {
 	if (response.ok || response.type === 'opaque') await cache.put(request, response.clone());
@@ -128,26 +118,24 @@ async function cacheFirst(req) {   // сторонние библиотеки: �
 	const r = await fetch(req); await put(c, req, r); return r;
 }
 
-self.addEventListener('fetch', e => {
-	const req = e.request;
-	if (req.method !== 'GET') return;
-	const url = new URL(req.url);
-	if (!/^https?:$/.test(url.protocol)) return;
-	if (req.headers.has('range') || url.hostname.endsWith('.supabase.co') || req.headers.has('authorization')) return;
-	if (url.origin !== self.location.origin) {   // CDN (pdf.js, tesseract и др.); api.github.com и прочие запросы с данными не кэшируем
-		if (/api\.github\.com|raw\.githubusercontent\.com/.test(url.host)) return;
-		e.respondWith((req.destination === 'image' ? imgCache(req) : cacheFirst(req)).catch(() => Response.error())); return;
+self.addEventListener("fetch",e=>{
+	const req=e.request;
+	if(req.method!=="GET")return;
+	const url=new URL(req.url);
+	if(!/^https?:$/.test(url.protocol)||req.headers.has("range")||url.hostname.endsWith(".supabase.co")||req.headers.has("authorization"))return;
+	if(url.origin!==self.location.origin){
+		if(/api\.github\.com|raw\.githubusercontent\.com/.test(url.host))return;
+		e.respondWith((req.destination==="image"?imgCache(req):cacheFirst(req)).catch(()=>Response.error()));return;
 	}
-	const page = pageFor(req.url);
-	if (page) {
-		if (req.mode === 'navigate') updated.delete(page);
-		serveShell(e, page);
-		return;
+	const path=new URL(url.pathname,url.origin).href;
+	if(path===absolute("admin.html")){
+		e.respondWith(Promise.resolve(Response.redirect(INDEX+url.search,302)));return;
 	}
-	if (req.cache === 'no-store' || req.cache === 'reload') return;
-	const path = new URL(url.pathname, url.origin).href;
-	if ([...manifests.values()].includes(path)) serveShell(e, path);
-	else if (path.startsWith(absolute('icons/'))) {
-		e.respondWith(caches.open(SHELL).then(async cache => (await cache.match(iconUrl(path))) || fetch(req)));
+	if(pageFor(req.url)){serveIndex(e);return;}
+	if(path===ADDON){serveAddon(e,url);return;}
+	if(req.cache==="no-store"||req.cache==="reload")return;
+	if(path===MANIFEST||path.startsWith(absolute("icons/"))){
+		const key=path===MANIFEST?path:iconUrl(path);
+		e.respondWith(caches.open(SHELL).then(async cache=>(await cache.match(key))||fetch(req)));
 	}
 });
