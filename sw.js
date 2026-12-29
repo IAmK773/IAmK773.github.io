@@ -26,10 +26,10 @@ async function trim(build){
 	const names=(await caches.keys()).filter(name=>name.startsWith(RELEASE)&&name!==RELEASE+build);
 	for(const name of names.slice(0,Math.max(0,names.length-2)))await caches.delete(name);
 }
-let loading=null, validated=0;
-async function refresh(){
+let loading=null, validating, validated=0;
+async function refresh(signal){
 	const previous=await current();
-	const descriptor=await fetch(META,{cache:"no-cache"});
+	const descriptor=await fetch(META,{cache:"no-cache",signal});
 	if(!descriptor.ok)throw Error("HTTP "+descriptor.status);
 	const meta=await descriptor.json();
 	if(!validBuild(meta?.build)||!validRelease(meta?.release)||![meta.index,meta.admin].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)))throw Error("Некорректное описание сборки");
@@ -39,7 +39,7 @@ async function refresh(){
 	if(previous?.build===meta.build&&previous.index===meta.index&&previous.admin===meta.admin&&previous.release===meta.release&&await cache.match(INDEX)&&await cache.match(ADDON)){
 		validated=Date.now();return previous;
 	}
-	const [index,addon]=await Promise.all([fetch(INDEX,{cache:"reload"}),fetch(ADDON,{cache:"reload"})]);
+	const [index,addon]=await Promise.all([fetch(INDEX,{cache:"reload",signal}),fetch(ADDON,{cache:"reload",signal})]);
 	if(!index.ok||!addon.ok||await sha(index)!==meta.index||await sha(addon)!==meta.admin)throw Error("Неполная или несовместимая сборка");
 	await Promise.all([cache.put(INDEX,index),cache.put(ADDON,addon)]);
 	const shell=await caches.open(SHELL);
@@ -50,7 +50,10 @@ async function refresh(){
 	return meta;
 }
 function revalidate(){
-	if(!loading)loading=refresh().finally(()=>loading=null);
+	if(!loading||validating.signal.aborted){
+		const request=validating=new AbortController();
+		loading=refresh(request.signal).finally(()=>{if(validating===request)loading=null;});
+	}
 	return loading;
 }
 self.addEventListener("install",event=>event.waitUntil((async()=>{
@@ -66,19 +69,29 @@ self.addEventListener("activate",event=>event.waitUntil((async()=>{
 	// Старый worker мог использовать эти кэши до активации новой полной пары.
 	for(const key of await caches.keys())if(/^rh-v\d+-shell$/.test(key)&&key!==SHELL)await caches.delete(key);
 })()));
-async function sendVersion(client,source){
+const transfers=new Map();
+async function sendVersion(client,source,offline=false){
 	const meta=await current();
 	// edition остаётся только для обратной совместимости уже открытых старых страниц.
 	const edition=new URL(source.url).pathname.endsWith("/admin.html")?"admin":"work";
-	client.postMessage(meta?{type:"version",build:meta.build,release:meta.release,edition}:null);
+	client.postMessage(meta?{type:"version",build:meta.build,release:meta.release,edition,offline}:null);
 }
 self.addEventListener("message",event=>{
 	if(!event.source||!pageFor(event.source.url))return;
+	if(event.data?.type==="suspend"){
+		for(const transfer of transfers.get(event.source.id)||[])transfer.abort();
+		if(!loading)return;
+		const request=validating;
+		event.waitUntil(self.clients.matchAll({type:"window"}).then(tabs=>{
+			if(!tabs.some(tab=>tab.visibilityState==="visible"&&pageFor(tab.url)))request.abort();
+		}));
+	}
 	if(event.data?.type==="check"&&event.ports?.[0]){
 		const port=event.ports[0];
 		event.waitUntil((async()=>{
-			if(event.data.manual||loading||Date.now()-validated>10000)await revalidate().catch(()=>{});
-			await sendVersion(port,event.source);
+			let offline=false;
+			if(event.data.manual||loading||Date.now()-validated>10000)await revalidate().catch(()=>{offline=true;});
+			await sendVersion(port,event.source,offline);
 		})().catch(()=>port.postMessage(null)));
 	}
 	if(event.data==="version")event.waitUntil(sendVersion(event.source,event.source));
@@ -109,16 +122,16 @@ function serveAddon(event,url){
 async function put(cache, request, response) {
 	if (response.ok || response.type === 'opaque') await cache.put(request, response.clone());
 }
-async function imgCache(req) {   // картинки товаров (чужой сайт): кэш не более IMG_MAX последних использованных
+async function imgCache(req,signal) {   // картинки товаров (чужой сайт): кэш не более IMG_MAX последних использованных
 	const c = await caches.open(IMGS), hit = await c.match(req);
 	const trim = async () => { const ks = await c.keys(); for (const k of ks.slice(0, Math.max(0, ks.length - IMG_MAX))) await c.delete(k); };
 	if (hit) { await c.put(req, hit.clone()).catch(() => { }); return hit; }   // повторное использование — картинка «свежее» (в конец очереди)
-	const r = await fetch(req); await put(c, req, r); await trim(); return r;
+	const r = await fetch(req,{signal}); await put(c, req, r); await trim(); return r;
 }
-async function cacheFirst(req) {   // сторонние библиотеки: лениво, по требованию
+async function cacheFirst(req,signal) {   // сторонние библиотеки: лениво, по требованию
 	const c = await caches.open(LIBS), hit = await c.match(req);
 	if (hit) return hit;
-	const r = await fetch(req); await put(c, req, r); return r;
+	const r = await fetch(req,{signal}); await put(c, req, r); return r;
 }
 
 self.addEventListener("fetch",e=>{
@@ -128,7 +141,16 @@ self.addEventListener("fetch",e=>{
 	if(!/^https?:$/.test(url.protocol)||req.headers.has("range")||url.hostname.endsWith(".supabase.co")||req.headers.has("authorization"))return;
 	if(url.origin!==self.location.origin){
 		if(/api\.github\.com|raw\.githubusercontent\.com/.test(url.host))return;
-		e.respondWith((req.destination==="image"?imgCache(req):cacheFirst(req)).catch(()=>Response.error()));return;
+		const controller=new AbortController(),active=transfers.get(e.clientId)||new Set();
+		transfers.set(e.clientId,active);
+		active.add(controller);
+		const signal=AbortSignal.any?AbortSignal.any([req.signal,controller.signal]):controller.signal;
+		const load=req.destination==="image"?imgCache:cacheFirst;
+		e.respondWith(load(req,signal).catch(()=>Response.error()).finally(()=>{
+			active.delete(controller);
+			if(!active.size)transfers.delete(e.clientId);
+		}));
+		return;
 	}
 	const path=new URL(url.pathname,url.origin).href;
 	if(path===absolute("admin.html")){
